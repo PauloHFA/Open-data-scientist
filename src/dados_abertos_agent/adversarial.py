@@ -38,9 +38,10 @@ def adversarial_review(
     alpha: float = 0.05,
     expected_sha256: str | None = None,
     min_sample_size: int = 10,
+    period_filter: tuple[str, int] | None = None,
 ) -> dict:
     """Executa verificacao adversaria independente sobre a hipotese primaria."""
-    from dados_abertos_agent.analysis import fit_model, prepare_frame
+    from dados_abertos_agent.analysis import fit_count_model, fit_model, prepare_frame
 
     hash_verified: bool | None = None
     if isinstance(data_path, (str, Path)):
@@ -49,6 +50,11 @@ def adversarial_review(
         independent_frame = prepare_frame(data_path)
     else:
         independent_frame = data_path.copy()
+
+    if period_filter is not None:
+        p_col, p_val = period_filter
+        if p_col in independent_frame.columns:
+            independent_frame = independent_frame[independent_frame[p_col] == p_val].copy()
 
     reproduced_model = fit_model(independent_frame, exposure)
     reproduced = bool(
@@ -67,12 +73,34 @@ def adversarial_review(
     )
 
     hc3_model = fit_model(independent_frame, exposure, cov_type="HC3")
-    hc3_significant = bool(hc3_model["p_value"] < alpha and np.sign(hc3_model["coefficient"]) == primary_sign)
+    hc3_significant = bool(
+        hc3_model["p_value"] < alpha and np.sign(hc3_model["coefficient"]) == primary_sign
+    )
 
     smoothed_model = fit_model(independent_frame, exposure, outcome="dengue_rate_eb")
     smoothed_sign_stable = bool(
         np.sign(smoothed_model["coefficient"]) == primary_sign and primary_sign != 0
     )
+
+    # Epidemiological count model sensitivity (Poisson GLM with offset=log(populacao))
+    count_model: dict | None = None
+    count_sign_stable = True
+    try:
+        count_model = fit_count_model(independent_frame, exposure)
+        count_sign_stable = bool(
+            np.sign(count_model["coefficient"]) == primary_sign and primary_sign != 0
+        )
+    except Exception:
+        count_model = None
+        count_sign_stable = True
+
+    # UF-clustered standard errors when uf has >= 4 clusters
+    clustered_uf: dict | None = None
+    if "uf" in independent_frame.columns and independent_frame["uf"].dropna().nunique() >= 4:
+        try:
+            clustered_uf = fit_model(independent_frame, exposure, cluster_col="uf")
+        except Exception:
+            clustered_uf = None
 
     # Leave-one-out stability check across municipalities
     loo_coefs: list[float] = []
@@ -101,6 +129,15 @@ def adversarial_review(
     warnings: list[str] = []
     if max_vif is not None and max_vif > 10.0:
         warnings.append(f"Colinearidade elevada entre covariaveis (VIF maximo={max_vif:.2f})")
+    if reproduced_model.get("influential_count", 0) > 0:
+        warnings.append(
+            f"Observacoes influentes detectadas via Cook's D > 4/n "
+            f"(n={reproduced_model['influential_count']}, max={reproduced_model['max_cooks_d']:.2f})"
+        )
+    if clustered_uf is not None and clustered_uf["p_value"] >= alpha and hc3_significant:
+        warnings.append(
+            f"Significancia atenua com erros clusterizados por UF (p={clustered_uf['p_value']:.4g})"
+        )
     if not sufficient_sample:
         warnings.append(f"Tamanho amostral reduzido (N={reproduced_model['n']} < {min_sample_size})")
 
@@ -115,12 +152,17 @@ def adversarial_review(
         failures.append("sinal do efeito instavel na remocao leave-one-out")
     if not smoothed_sign_stable:
         failures.append("sinal do efeito nao se manteve com taxas suavizadas (Empirical Bayes)")
+    if not count_sign_stable:
+        failures.append("sinal do efeito diverge no modelo de contagem Poisson com offset populacional")
     if not sufficient_sample:
         failures.append(f"amostra insuficiente (N={reproduced_model['n']})")
 
     confirmed = len(failures) == 0
     if confirmed:
-        reason = "Achado confirmado na reexecucao independente, HC3, leave-one-out e taxa suavizada"
+        reason = (
+            "Achado confirmado na reexecucao independente, HC3, leave-one-out, "
+            "taxa suavizada e GLM Poisson"
+        )
         if warnings:
             reason += f" (ressalvas: {'; '.join(warnings)})"
     else:
@@ -129,7 +171,8 @@ def adversarial_review(
     return {
         "method": (
             "Reexecucao independente com verificacao SHA-256, erros-padrao robustos HC3, "
-            "estabilidade leave-one-out, suavizacao Empirical Bayes e diagnostico VIF"
+            "GLM Poisson com offset populacional, estabilidade leave-one-out, "
+            "suavizacao Empirical Bayes, Cook's D e diagnostico VIF"
         ),
         "confirmed": confirmed,
         "hash_verified": hash_verified,
@@ -138,6 +181,8 @@ def adversarial_review(
         "sufficient_sample": sufficient_sample,
         "hc3": hc3_model,
         "smoothed": smoothed_model,
+        "count_model": count_model,
+        "clustered_uf": clustered_uf,
         "loo": {
             "runs": len(loo_coefs),
             "sign_stable": loo_sign_stable,

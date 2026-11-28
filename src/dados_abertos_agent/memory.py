@@ -26,7 +26,7 @@ def _recalculate_family_bh(records: list[dict]) -> list[dict]:
         entry["p_value_adjusted"] = float(adj_p)
         entry["multiple_testing_family_size"] = family_size
         alpha = float(entry.get("alpha", 0.05))
-        if entry.get("evidence") == "robusto" and entry["p_value_adjusted"] >= alpha:
+        if entry.get("evidence") in {"robusto", "replicado"} and entry["p_value_adjusted"] >= alpha:
             entry["evidence"] = "exploratorio"
         updated.append(entry)
     return updated
@@ -42,12 +42,14 @@ def record_result(output_dir: str | Path, result: dict, preregistration: dict) -
         records = []
 
     p_raw = float(result.get("p_value_raw", result["primary"]["p_value"]))
+    rep = result.get("replication")
     record = {
         "hypothesis_id": result["hypothesis_id"],
         "question": preregistration["question"],
         "alpha": float(preregistration.get("alpha", 0.05)),
         "evidence": result["evidence"],
         "confirmed": bool(result["adversarial"]["confirmed"]),
+        "replicated": bool(rep["replicated"]) if isinstance(rep, dict) else False,
         "p_value_raw": p_raw,
         "p_value_adjusted": float(result["p_value_adjusted"]),
         "multiple_testing_family_size": int(result.get("multiple_testing_family_size", 1)),

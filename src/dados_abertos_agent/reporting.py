@@ -42,12 +42,22 @@ REPORT_TEMPLATE = Template(
 
 - Sem percentil 95: N={{ sensitivity.n }}, coeficiente={{ "%.4f"|format(sensitivity.coefficient) }}, p-valor={{ "%.4g"|format(sensitivity.p_value) }}
 {% if smoothed %}- Taxa suavizada (Empirical Bayes): N={{ smoothed.n }}, coeficiente={{ "%.4f"|format(smoothed.coefficient) }}, p-valor={{ "%.4g"|format(smoothed.p_value) }}
+{% endif %}{% if count_model %}- Modelo de contagem (GLM Poisson com offset populacional, HC3): N={{ count_model.n }}, coeficiente={{ "%.4f"|format(count_model.coefficient) }}, IRR={{ "%.4f"|format(count_model.irr) }}, p-valor={{ "%.4g"|format(count_model.p_value) }}
+{% endif %}{% if primary.max_cooks_d is defined %}- Diagnostico de influencia (Cook's D): maximo={{ "%.3f"|format(primary.max_cooks_d) }}, observacoes acima de 4/n={{ primary.influential_count }}
 {% endif %}
-## Revisor adversario
+{% if replication %}## Replicacao
+
+- Modo: `{{ replication.mode }}` (`{{ replication.descriptor }}`)
+- Replicado: `{{ "true" if replication.replicated else "false" }}`
+- N={{ replication.model.n }}, coeficiente={{ "%.4f"|format(replication.model.coefficient) }}, p-valor={{ "%.4g"|format(replication.model.p_value) }}, p-valor HC3={{ "%.4g"|format(replication.hc3.p_value) }}
+- Ressalva: mesmo o selo `replicado` confirma estabilidade estatistica em outro periodo/base, nao causalidade ou conclusao clinica.
+
+{% endif %}## Revisor adversario
 
 - Confirmado: `{{ "true" if adversarial.confirmed else "false" }}`
 - Reproducao independente: `{{ reproduced_text }}`
 {% if adversarial.hc3 %}- Erros-padrao robustos (HC3): coeficiente={{ "%.4f"|format(adversarial.hc3.coefficient) }}, p-valor={{ "%.4g"|format(adversarial.hc3.p_value) }}
+{% endif %}{% if adversarial.clustered_uf %}- Erros-padrao clusterizados por UF: coeficiente={{ "%.4f"|format(adversarial.clustered_uf.coefficient) }}, p-valor={{ "%.4g"|format(adversarial.clustered_uf.p_value) }}
 {% endif %}{% if adversarial.loo %}- Estabilidade leave-one-out: sinal estavel=`{{ "true" if adversarial.loo.sign_stable else "false" }}` ({{ adversarial.loo.runs }} execucoes)
 {% endif %}{% if adversarial.max_vif is not none %}- Diagnostico de colinearidade (VIF maximo): {{ "%.2f"|format(adversarial.max_vif) }}
 {% endif %}- Metodo: {{ adversarial.method }}
@@ -114,6 +124,8 @@ def generate_reports(
     primary = result["primary"]
     sensitivity = result["sensitivity"]
     smoothed = result.get("smoothed")
+    count_model = result.get("count_model")
+    replication = result.get("replication")
     adversarial = result["adversarial"]
     period = catalog.get("period")
     period_text = (
@@ -142,6 +154,8 @@ def generate_reports(
         primary=primary,
         sensitivity=sensitivity,
         smoothed=smoothed,
+        count_model=count_model,
+        replication=replication,
         adversarial=adversarial,
         catalog=catalog,
         period_text=period_text,

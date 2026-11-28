@@ -7,7 +7,15 @@ from pathlib import Path
 
 from dados_abertos_agent.analysis import run_investigation
 from dados_abertos_agent.catalog import write_catalog
+from dados_abertos_agent.connectors import (
+    IBGESidraConnector,
+    INMETConnector,
+    LicenseValidationError,
+    OpenDataSUSConnector,
+    SampleRequiredError,
+)
 from dados_abertos_agent.memory import approve_hypothesis, negative_report, record_result
+from dados_abertos_agent.pipeline import build_municipal_panel
 from dados_abertos_agent.preregistration import create_preregistration
 from dados_abertos_agent.reporting import generate_reports
 from dados_abertos_agent.sandbox import docker_reproduction
@@ -26,11 +34,57 @@ def build_parser() -> argparse.ArgumentParser:
         help="Licenca dos dados informada pela fonte",
     )
 
+    fetch = subparsers.add_parser(
+        "fetch",
+        help="Coleta dados de fontes publicas (amostra obrigatoria antes do download completo)",
+    )
+    fetch.add_argument("source", choices=["ibge", "datasus", "inmet"])
+    fetch.add_argument(
+        "--full",
+        action="store_true",
+        help="Executa download completo (exige recibo de amostra previa no diretorio de saida)",
+    )
+    fetch.add_argument("--limit", type=int, default=20, help="Limite de linhas na amostra")
+    fetch.add_argument("--preset", default="populacao", help="Preset IBGE (populacao, pib_per_capita, saneamento)")
+    fetch.add_argument("--table", default=None, help="Tabela SIDRA customizada (IBGE)")
+    fetch.add_argument("--variable", default=None, help="Variavel SIDRA customizada (IBGE)")
+    fetch.add_argument("--period", default=None, help="Periodo SIDRA (ex: 2022 ou last)")
+    fetch.add_argument("--uf", default=None, help="Filtro de UF (ex: SP, RJ, SE)")
+    fetch.add_argument("--year", type=int, default=2022, help="Ano de referencia (DATASUS)")
+    fetch.add_argument("--geocodes", default=None, help="Lista de codigos IBGE separados por virgula (DATASUS)")
+    fetch.add_argument("--input-file", default=None, help="Arquivo local SINAN/INMET para ingestao")
+    fetch.add_argument("--cod-ibge", default=None, help="Codigo IBGE municipal (para CSV INMET)")
+    fetch.add_argument("--output-dir", default="data/raw", help="Diretorio de saida")
+
+    panel = subparsers.add_parser(
+        "build-panel",
+        help="Unifica dengue, IBGE e clima via DuckDB e exporta Parquet limpo",
+    )
+    panel.add_argument("--dengue", required=True, help="CSV/Parquet agregado de dengue municipal")
+    panel.add_argument("--ibge", required=True, help="CSV/Parquet municipal do IBGE")
+    panel.add_argument("--clima", default=None, help="CSV/Parquet opcional de clima (INMET)")
+    panel.add_argument(
+        "--output",
+        default="data/derived/dengue_municipal_panel.parquet",
+        help="Caminho do Parquet de saida",
+    )
+    panel.add_argument("--catalog-dir", default="artifacts", help="Diretorio para catalog.json")
+
     investigate = subparsers.add_parser("investigate", help="Executa uma investigacao")
     investigate.add_argument("path")
     investigate.add_argument("--hypothesis", required=True)
     investigate.add_argument("--output-dir", default="artifacts", help="Diretorio de saida")
     investigate.add_argument("--seed", type=int, default=42, help="Semente aleatória")
+    investigate.add_argument(
+        "--replication-data",
+        default=None,
+        help="Segunda base (CSV/Parquet) para teste de replicacao (selo replicado)",
+    )
+    investigate.add_argument(
+        "--period-col",
+        default="ano",
+        help="Coluna de periodo para replicacao temporal automatica em paineis multi-ano",
+    )
     investigate.add_argument(
         "--overwrite-prereg",
         action="store_true",
@@ -54,6 +108,58 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _handle_fetch(args: argparse.Namespace) -> int:
+    out_dir = Path(args.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.source == "ibge":
+        connector = IBGESidraConnector()
+        kwargs = {
+            "preset": args.preset,
+            "table": args.table,
+            "variable": args.variable,
+            "period": args.period,
+            "uf": args.uf,
+        }
+    elif args.source == "datasus":
+        connector = OpenDataSUSConnector()
+        geocodes = [g.strip() for g in args.geocodes.split(",") if g.strip()] if args.geocodes else None
+        kwargs = {
+            "input_file": args.input_file,
+            "geocodes": geocodes,
+            "year": args.year,
+        }
+    else:
+        connector = INMETConnector()
+        kwargs = {
+            "input_file": args.input_file,
+            "cod_ibge": args.cod_ibge,
+            "uf": args.uf,
+        }
+
+    try:
+        if not args.full:
+            preview = connector.fetch_sample(limit=args.limit, output_dir=out_dir, **kwargs)
+            receipt_path = out_dir / f"{connector.metadata.source_id}_sample.json"
+            print(f"Amostra salva em {receipt_path}")
+            print(
+                f"Fonte: {connector.metadata.name} | Licenca: {preview.license_name} | "
+                f"Linhas amostra: {preview.sample_rows}"
+            )
+            return 0
+
+        receipt_path = out_dir / f"{connector.metadata.source_id}_sample.json"
+        frame = connector.fetch_full(require_sample=True, sample_receipt=receipt_path, **kwargs)
+    except (LicenseValidationError, SampleRequiredError, ValueError, FileNotFoundError) as exc:
+        print(f"Coleta bloqueada: {exc}", file=sys.stderr)
+        return 2
+
+    out_file = out_dir / f"{connector.metadata.source_id}.parquet"
+    frame.to_parquet(out_file, index=False)
+    print(f"Dados completos salvos em {out_file} ({len(frame)} linhas)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     output_dir = getattr(args, "output_dir", "artifacts")
@@ -62,6 +168,24 @@ def main(argv: list[str] | None = None) -> int:
         catalog = write_catalog(args.path, output_dir, license_info=args.license)
         print(f"Catalogo escrito em {output_dir}/catalog.json")
         print(f"Linhas: {catalog['rows']}; colunas: {catalog['columns']}")
+        return 0
+
+    if args.command == "fetch":
+        return _handle_fetch(args)
+
+    if args.command == "build-panel":
+        summary = build_municipal_panel(
+            args.dengue,
+            args.ibge,
+            args.clima,
+            output_path=args.output,
+            catalog_dir=args.catalog_dir,
+        )
+        print(f"Painel Parquet gerado em {summary['output_path']}")
+        print(
+            f"Linhas: {summary['rows']} | Municipios: {summary['municipalities']} | "
+            f"Anos: {summary['years']} | Taxa de match: {summary['join_match_rate']:.1%}"
+        )
         return 0
 
     if args.command == "investigate":
@@ -89,6 +213,8 @@ def main(argv: list[str] | None = None) -> int:
             output_dir,
             preregistration=preregistration,
             seed=args.seed,
+            replication_data_path=args.replication_data,
+            period_col=args.period_col,
         )
         memory_entry = record_result(output_dir, result, preregistration)
         # Keep result and result JSON synced with family BH update
@@ -109,6 +235,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"Selo de evidencia: {result['evidence']}")
         print(f"Revisor adversario confirmado: {result['adversarial']['confirmed']}")
+        if result.get("replication"):
+            print(
+                f"Replicacao ({result['replication']['mode']}): "
+                f"{result['replication']['replicated']}"
+            )
         print(
             f"p-valor bruto: {result['p_value_raw']:.4g} | "
             f"p-valor BH (m={result['multiple_testing_family_size']}): {result['p_value_adjusted']:.4g}"

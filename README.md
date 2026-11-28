@@ -1,7 +1,8 @@
-# Cientista de Dados Autonomo
+# Open Data Scientist (`dados-abertos-agent`)
 
-MVP auditavel para investigar relacionamentos em dados publicos municipais.
-O dominio inicial e dengue, saneamento e clima, com dados locais de exemplo.
+Agente auditavel para investigar relacionamentos em dados publicos municipais
+(IBGE/SIDRA, OpenDATASUS/SINAN e INMET), com pre-registro imutavel, rigor estatistico,
+revisao adversaria, replicacao temporal e aprovacao humana obrigatoria.
 
 ## Requisitos
 
@@ -18,40 +19,60 @@ python -m pip install -e ".[test]"
 
 ## Uso
 
+### 1. Coleta de dados publicos (amostra obrigatoria antes do download completo)
+
+```powershell
+# Inspecao obrigatoria de amostra + validacao de licenca (salva recibo em data/raw/)
+dados-agent fetch ibge --preset populacao --uf SP --limit 20
+dados-agent fetch datasus --input-file caminho/sinan_dengue.csv --limit 50
+dados-agent fetch inmet --input-file caminho/inmet_estacao.csv --cod-ibge 3550308 --limit 50
+
+# Download/ingestao completa (exige o recibo da amostra previa)
+dados-agent fetch ibge --preset populacao --uf SP --full
+```
+
+### 2. Unificacao municipal em Parquet (DuckDB)
+
+```powershell
+dados-agent build-panel `
+  --dengue data/raw/opendatasus_dengue.parquet `
+  --ibge data/raw/ibge_sidra.parquet `
+  --clima data/raw/inmet_clima.parquet `
+  --output data/derived/dengue_municipal_panel.parquet
+```
+
+### 3. Investigacao auditavel, replicacao e aprovacao humana
+
 ```powershell
 # Profiling do catalogo de dados (CSV ou Parquet via DuckDB)
-dados-agent catalog data/sample/dengue_municipal.csv
+dados-agent catalog data/sample/dengue_municipal_multiyear.csv
 
-# Pre-registro imutavel, analise, suavizacao Empirical Bayes, correcao BH e revisor adversario
-dados-agent investigate data/sample/dengue_municipal.csv --hypothesis dengue_saneamento
-dados-agent investigate data/sample/dengue_municipal.csv --hypothesis dengue_clima
+# Pre-registro imutavel, OLS + Empirical Bayes + GLM Poisson + BH + revisor adversario + replicacao multi-ano
+dados-agent investigate data/sample/dengue_municipal_multiyear.csv --hypothesis dengue_saneamento
+dados-agent investigate data/sample/dengue_municipal_multiyear.csv --hypothesis dengue_clima
+
+# Ou replicacao explicita em segunda base
+dados-agent investigate base_2022.parquet --hypothesis dengue_saneamento --replication-data base_2023.parquet
 
 # Relatorio de negativos
 dados-agent negatives
 
 # Aprovacao humana auditavel (exige --allow-exploratory para achados exploratorios)
-dados-agent approve dengue_saneamento --reviewer "Seu Nome" --notes "Revisado" --allow-exploratory
+dados-agent approve dengue_saneamento --reviewer "Seu Nome" --notes "Revisado"
 ```
 
 Os resultados ficam em `artifacts/` e incluem catalogo, pre-registro imutavel,
 resultado estatistico, auditoria de aprovacoes, relatorio Markdown, grafico PNG
 (com supressao de contagens `< 10`) e notebook reproduzivel.
 
-## Reproducao
+## Reproducao e Sandbox Docker
 
 ```powershell
 make reproduce
 ```
 
-No Windows ou via Docker em sandbox sem rede, somente leitura e usuario nao-root:
+Execucao em sandbox sem rede, sistema de arquivos somente leitura e usuario nao-root:
 
 ```powershell
 dados-agent investigate data/sample/dengue_municipal.csv --hypothesis dengue_saneamento --sandbox
-```
-
-Ou diretamente com `docker`:
-
-```powershell
-docker build -t dados-abertos-agent .
-docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,size=64m --memory 1g --cpus 1 --pids-limit 128 -v "${PWD}/artifacts:/output:rw" dados-abertos-agent
 ```
