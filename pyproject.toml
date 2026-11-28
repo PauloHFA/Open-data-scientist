@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dados-abertos-agent"
+version = "0.1.0"
+description = "Agente auditavel para investigacoes em dados publicos"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "duckdb>=1.1,<2",
+  "jinja2>=3.1,<4",
+  "matplotlib>=3.8,<4",
+  "nbformat>=5.10,<6",
+  "numpy>=1.26,<3",
+  "pandas>=2.2,<3",
+  "statsmodels>=0.14,<1",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<9"]
+
+[project.scripts]
+dados-agent = "dados_abertos_agent.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_addopts]
+testpaths = ["tests"]
+
