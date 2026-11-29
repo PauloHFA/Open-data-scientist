@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+from dados_abertos_agent.agent import AutonomousResearcher, InvestigationQueue
 from dados_abertos_agent.analysis import run_investigation
 from dados_abertos_agent.catalog import write_catalog
 from dados_abertos_agent.connectors import (
@@ -14,6 +15,7 @@ from dados_abertos_agent.connectors import (
     OpenDataSUSConnector,
     SampleRequiredError,
 )
+from dados_abertos_agent.llm import BudgetExceededError, BudgetTracker, build_provider
 from dados_abertos_agent.memory import approve_hypothesis, negative_report, record_result
 from dados_abertos_agent.pipeline import build_municipal_panel
 from dados_abertos_agent.preregistration import create_preregistration
@@ -91,6 +93,53 @@ def build_parser() -> argparse.ArgumentParser:
         help="Permite sobrescrever um pre-registro existente com outra especificacao",
     )
     investigate.add_argument("--sandbox", action="store_true", help="Executa a reproducao em Docker")
+
+    propose = subparsers.add_parser(
+        "propose",
+        help="Propoe hipoteses ineditas via LLM, pre-registra e enfileira para execucao",
+    )
+    propose.add_argument("path", help="CSV/Parquet a investigar")
+    propose.add_argument("--count", type=int, default=3, help="Numero maximo de hipoteses a propor")
+    propose.add_argument("--provider", default="heuristic", choices=["heuristic", "openai", "anthropic", "gemini"])
+    propose.add_argument("--model", default=None, help="Modelo LLM primario")
+    propose.add_argument("--replication-data", default=None, help="Segunda base opcional para replicacao")
+    propose.add_argument("--seed", type=int, default=42, help="Semente aleatoria")
+    propose.add_argument("--daily-budget", type=float, default=5.0, help="Orcamento diario USD")
+    propose.add_argument("--per-job-budget", type=float, default=1.0, help="Orcamento por investigacao USD")
+    propose.add_argument("--output-dir", default="artifacts", help="Diretorio de saida")
+
+    run_queue = subparsers.add_parser(
+        "run-queue",
+        help="Executa ou retoma a fila persistente de investigacoes autonomas",
+    )
+    run_queue.add_argument("--output-dir", default="artifacts", help="Diretorio de saida")
+    run_queue.add_argument("--provider", default="heuristic", choices=["heuristic", "openai", "anthropic", "gemini"])
+    run_queue.add_argument("--model", default=None, help="Modelo LLM primario")
+    run_queue.add_argument(
+        "--adversarial-provider",
+        default="heuristic",
+        choices=["heuristic", "openai", "anthropic", "gemini"],
+    )
+    run_queue.add_argument("--adversarial-model", default=None, help="Segundo modelo (revisor adversario)")
+    run_queue.add_argument("--max-jobs", type=int, default=None, help="Limite de jobs nesta rodada")
+    run_queue.add_argument("--max-attempts", type=int, default=3, help="Limite de tentativas de depuracao")
+    run_queue.add_argument("--daily-budget", type=float, default=5.0, help="Orcamento diario USD")
+    run_queue.add_argument("--per-job-budget", type=float, default=1.0, help="Orcamento por investigacao USD")
+    run_queue.add_argument(
+        "--with-codegen",
+        action="store_true",
+        help="Gera e executa script Python via LLM no sandbox com loop de depuracao",
+    )
+    run_queue.add_argument(
+        "--sandbox-mode",
+        default="docker",
+        choices=["docker", "subprocess_restricted"],
+        help="Modo do sandbox para codigo gerado",
+    )
+    run_queue.add_argument("--resume-paused", action="store_true", help="Reenfileira jobs pausados por orcamento")
+
+    status = subparsers.add_parser("status", help="Exibe metricas da fila, custo e taxa de aprovacao adversaria")
+    status.add_argument("--output-dir", default="artifacts", help="Diretorio de artefatos")
 
     negatives = subparsers.add_parser("negatives", help="Gera o relatorio de hipoteses negativas")
     negatives.add_argument("--output-dir", default="artifacts", help="Diretorio de saida")
@@ -186,6 +235,67 @@ def main(argv: list[str] | None = None) -> int:
             f"Linhas: {summary['rows']} | Municipios: {summary['municipalities']} | "
             f"Anos: {summary['years']} | Taxa de match: {summary['join_match_rate']:.1%}"
         )
+        return 0
+
+    if args.command == "propose":
+        primary_llm = build_provider(args.provider, model=args.model, role="primary")
+        researcher = AutonomousResearcher(
+            output_dir,
+            primary_llm=primary_llm,
+            daily_budget_usd=args.daily_budget,
+            per_investigation_budget_usd=args.per_job_budget,
+        )
+        try:
+            jobs = researcher.propose_and_enqueue(
+                args.path,
+                count=args.count,
+                replication_data_path=args.replication_data,
+                seed=args.seed,
+            )
+        except BudgetExceededError as exc:
+            print(f"Orcamento excedido: {exc}", file=sys.stderr)
+            return 2
+        print(f"Hipoteses propostas e enfileiradas: {len(jobs)}")
+        for job in jobs:
+            print(f"- {job['hypothesis_id']} (status={job['status']})")
+        return 0
+
+    if args.command == "run-queue":
+        primary_llm = build_provider(args.provider, model=args.model, role="primary")
+        adv_llm = build_provider(
+            args.adversarial_provider,
+            model=args.adversarial_model,
+            role="adversarial",
+        )
+        researcher = AutonomousResearcher(
+            output_dir,
+            primary_llm=primary_llm,
+            adversarial_llm=adv_llm,
+            daily_budget_usd=args.daily_budget,
+            per_investigation_budget_usd=args.per_job_budget,
+        )
+        summary = researcher.process_queue(
+            max_jobs=args.max_jobs,
+            max_attempts=args.max_attempts,
+            sandbox_mode=args.sandbox_mode,
+            with_codegen=args.with_codegen,
+            resume_paused=args.resume_paused,
+        )
+        stats = summary["queue_stats"]
+        budget = summary["budget_summary"]
+        print(
+            f"Processados nesta rodada: {len(summary['processed'])} | "
+            f"Taxa aprovacao adversaria: {stats['adversarial_approval_rate']:.1%} | "
+            f"Custo total: ${budget['total_cost_usd']:.4f}"
+        )
+        if summary["budget_paused"]:
+            print("Fila pausada por teto de orcamento. Use --resume-paused quando liberar orcamento.")
+        return 0
+
+    if args.command == "status":
+        queue_stats = InvestigationQueue(output_dir).stats()
+        budget_stats = BudgetTracker(output_dir).summary()
+        print(json.dumps({"queue": queue_stats, "budget": budget_stats}, ensure_ascii=False, indent=2))
         return 0
 
     if args.command == "investigate":

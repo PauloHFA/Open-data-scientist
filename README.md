@@ -61,6 +61,23 @@ dados-agent negatives
 dados-agent approve dengue_saneamento --reviewer "Seu Nome" --notes "Revisado"
 ```
 
+### 4. Modo Autonomo com LLMs, Fila Retomavel e Orcamento
+
+```powershell
+# Propor hipoteses ineditas a partir do catalogo e enfileirar com pre-registro imutavel
+dados-agent propose data/sample/dengue_municipal_multiyear.csv --count 3 --provider heuristic
+
+# Processar/retomar a fila com segundo modelo adversario e controle de orcamento
+dados-agent run-queue --provider heuristic --adversarial-provider heuristic --daily-budget 5.0 --per-job-budget 1.0
+
+# Usando modelos distintos reais (ex: OpenAI primario + Anthropic adversario)
+# $env:OPENAI_API_KEY="..."; $env:ANTHROPIC_API_KEY="..."
+dados-agent run-queue --provider openai --model gpt-4.1-mini --adversarial-provider anthropic --adversarial-model claude-3-5-sonnet-latest --with-codegen
+
+# Consultar metricas de fila, custo medio e taxa de aprovacao adversaria
+dados-agent status
+```
+
 Os resultados ficam em `artifacts/` e incluem catalogo, pre-registro imutavel,
 resultado estatistico, auditoria de aprovacoes, relatorio Markdown, grafico PNG
 (com supressao de contagens `< 10`) e notebook reproduzivel.

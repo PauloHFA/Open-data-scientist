@@ -63,7 +63,11 @@ REPORT_TEMPLATE = Template(
 {% endif %}- Metodo: {{ adversarial.method }}
 - Justificativa: {{ adversarial.reason }}
 {% if adversarial.warnings %}- Ressalvas: {{ adversarial.warnings | join("; ") }}
-{% endif %}
+{% endif %}{% if adversarial.llm_review %}- Segundo modelo adversario: `{{ adversarial.llm_review.reviewer_model }}` (distinto do primario: `{{ "true" if adversarial.llm_review.distinct_from_primary else "false" }}`) — veredito: `{{ adversarial.llm_review.verdict }}`
+{% if adversarial.llm_review.critiques %}- Criticas do revisor LLM: {{ adversarial.llm_review.critiques | join("; ") }}
+{% endif %}{% if adversarial.llm_review.omitted_variables %}- Variaveis omitidas sinalizadas: {{ adversarial.llm_review.omitted_variables | join(", ") }}
+{% endif %}{% if adversarial.llm_review.reverse_causality_notes %}- Causalidade reversa: {{ adversarial.llm_review.reverse_causality_notes }}
+{% endif %}{% endif %}
 ## Catalogo e reproducibilidade
 
 - Arquivo: `{{ catalog.source }}`
