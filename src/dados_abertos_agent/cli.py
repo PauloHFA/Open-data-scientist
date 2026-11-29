@@ -17,8 +17,11 @@ from dados_abertos_agent.connectors import (
 )
 from dados_abertos_agent.llm import BudgetExceededError, BudgetTracker, build_provider
 from dados_abertos_agent.memory import approve_hypothesis, negative_report, record_result
+from dados_abertos_agent.notebook_runner import execute_notebook
+from dados_abertos_agent.pilot import generate_pilot_dataset, run_pilot
 from dados_abertos_agent.pipeline import build_municipal_panel
 from dados_abertos_agent.preregistration import create_preregistration
+from dados_abertos_agent.publisher import publish_site
 from dados_abertos_agent.reporting import generate_reports
 from dados_abertos_agent.sandbox import docker_reproduction
 
@@ -140,6 +143,44 @@ def build_parser() -> argparse.ArgumentParser:
 
     status = subparsers.add_parser("status", help="Exibe metricas da fila, custo e taxa de aprovacao adversaria")
     status.add_argument("--output-dir", default="artifacts", help="Diretorio de artefatos")
+
+    pilot = subparsers.add_parser(
+        "pilot",
+        help="Executa rodada piloto de N hipoteses (padrao 20) com verificacao de notebooks e metricas",
+    )
+    pilot.add_argument(
+        "path",
+        nargs="?",
+        default="data/sample/dengue_pilot_panel.csv",
+        help="CSV/Parquet para o piloto (gerado automaticamente se usar o caminho padrao)",
+    )
+    pilot.add_argument("--count", type=int, default=20, help="Numero de hipoteses na rodada piloto")
+    pilot.add_argument("--provider", default="heuristic", choices=["heuristic", "openai", "anthropic", "gemini"])
+    pilot.add_argument("--model", default=None, help="Modelo LLM primario")
+    pilot.add_argument(
+        "--adversarial-provider",
+        default="heuristic",
+        choices=["heuristic", "openai", "anthropic", "gemini"],
+    )
+    pilot.add_argument("--adversarial-model", default=None, help="Segundo modelo adversario")
+    pilot.add_argument("--daily-budget", type=float, default=10.0, help="Orcamento diario USD")
+    pilot.add_argument("--per-job-budget", type=float, default=1.0, help="Orcamento por investigacao USD")
+    pilot.add_argument("--skip-notebooks", action="store_true", help="Nao reexecuta notebooks gerados")
+    pilot.add_argument("--seed", type=int, default=42, help="Semente aleatoria")
+    pilot.add_argument("--output-dir", default="artifacts/pilot", help="Diretorio de artefatos do piloto")
+
+    verify_nb = subparsers.add_parser(
+        "verify-notebook",
+        help="Executa um notebook .ipynb em subprocesso isolado para validar reproducao",
+    )
+    verify_nb.add_argument("notebook_path", help="Caminho para o arquivo .ipynb")
+
+    publish = subparsers.add_parser(
+        "publish",
+        help="Gera site estatico publicando EXCLUSIVAMENTE relatorios aprovados por humano + negativos",
+    )
+    publish.add_argument("--output-dir", default="artifacts", help="Diretorio de artefatos")
+    publish.add_argument("--site-dir", default="site", help="Diretorio de saida do site estatico")
 
     negatives = subparsers.add_parser("negatives", help="Gera o relatorio de hipoteses negativas")
     negatives.add_argument("--output-dir", default="artifacts", help="Diretorio de saida")
@@ -296,6 +337,58 @@ def main(argv: list[str] | None = None) -> int:
         queue_stats = InvestigationQueue(output_dir).stats()
         budget_stats = BudgetTracker(output_dir).summary()
         print(json.dumps({"queue": queue_stats, "budget": budget_stats}, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "pilot":
+        data_file = Path(args.path)
+        if not data_file.exists() and str(args.path).endswith("dengue_pilot_panel.csv"):
+            generate_pilot_dataset(data_file)
+        primary_llm = build_provider(args.provider, model=args.model, role="primary")
+        adv_llm = build_provider(
+            args.adversarial_provider,
+            model=args.adversarial_model,
+            role="adversarial",
+        )
+        summary = run_pilot(
+            data_file,
+            output_dir,
+            count=args.count,
+            primary_llm=primary_llm,
+            adversarial_llm=adv_llm,
+            daily_budget_usd=args.daily_budget,
+            per_investigation_budget_usd=args.per_job_budget,
+            execute_notebooks=not args.skip_notebooks,
+            seed=args.seed,
+        )
+        repro = (
+            f"{summary['notebook_reproduction_rate']:.1%}"
+            if summary["notebook_reproduction_rate"] is not None
+            else "n/a"
+        )
+        print(
+            f"Piloto concluido: {summary['hypotheses_tested']} hipoteses | "
+            f"replicado={summary['evidence_breakdown']['replicado']} | "
+            f"robusto={summary['evidence_breakdown']['robusto']} | "
+            f"negativas={summary['negative_hypotheses_count']} | "
+            f"aprovacao adversaria={summary['adversarial_approval_rate']:.1%} | "
+            f"reproducao notebooks={repro}"
+        )
+        print(f"Resumo salvo em {output_dir}/pilot-summary.md")
+        return 0
+
+    if args.command == "verify-notebook":
+        res = execute_notebook(args.notebook_path)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["reproduced"] else 1
+
+    if args.command == "publish":
+        res = publish_site(output_dir, args.site_dir)
+        print(f"Site estatico gerado em {res['index_path']}")
+        print(
+            f"Publicados (aprovacao humana verificada): {len(res['published_ids'])} | "
+            f"Ignorados sem aprovacao: {len(res['skipped_unapproved'])} | "
+            f"Bloqueados por divergencia de hash: {len(res['blocked_tampered'])}"
+        )
         return 0
 
     if args.command == "investigate":

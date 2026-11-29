@@ -1,4 +1,4 @@
-.PHONY: install test reproduce sandbox
+.PHONY: install test reproduce pilot publish sandbox
 
 install:
 	python -m pip install -e ".[test]"
@@ -11,6 +11,12 @@ reproduce:
 	dados-agent investigate data/sample/dengue_municipal.csv --hypothesis dengue_saneamento
 	dados-agent investigate data/sample/dengue_municipal.csv --hypothesis dengue_clima
 	dados-agent negatives
+
+pilot:
+	dados-agent pilot data/sample/dengue_pilot_panel.csv --count 20 --output-dir artifacts/pilot
+
+publish:
+	dados-agent publish --output-dir artifacts/pilot --site-dir site
 
 sandbox:
 	docker build -t dados-abertos-agent .

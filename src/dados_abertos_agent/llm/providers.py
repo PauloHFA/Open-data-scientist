@@ -299,6 +299,18 @@ class LocalHeuristicProvider(LLMProvider):
                 -1,
                 "Menor saneamento pode favorecer acumulo de agua parada e proliferacao vetorial.",
             ),
+            "coleta_lixo": (
+                "dengue_coleta_lixo",
+                "Municipios com menor cobertura de coleta de lixo apresentam maior taxa de dengue?",
+                -1,
+                "Residuos solidos nao coletados acumulam agua e servem de criadouro do vetor.",
+            ),
+            "agua_encanada": (
+                "dengue_agua_encanada",
+                "Municipios com menor acesso a agua encanada apresentam maior taxa de dengue?",
+                -1,
+                "Abastecimento irregular induz armazenamento domestico de agua em reservatorios abertos.",
+            ),
             "temperatura": (
                 "dengue_clima",
                 "Municipios com maior temperatura apresentam maior taxa de dengue?",
@@ -311,11 +323,77 @@ class LocalHeuristicProvider(LLMProvider):
                 1,
                 "Maior volume de chuvas tende a aumentar criadouros potenciais do vetor.",
             ),
+            "umidade": (
+                "dengue_umidade",
+                "Municipios com maior umidade relativa apresentam maior taxa de dengue?",
+                1,
+                "Umidade mais alta prolonga a sobrevida do mosquito adulto.",
+            ),
+            "cobertura_esf": (
+                "dengue_cobertura_esf",
+                "Municipios com menor cobertura da Estrategia Saude da Familia apresentam maior taxa de dengue?",
+                -1,
+                "Maior presenca de atencao primaria pode fortalecer acoes preventivas e vigilancia local.",
+            ),
+            "leitos_por_10k": (
+                "dengue_leitos",
+                "Municipios com menos leitos por 10 mil habitantes apresentam maior taxa de dengue?",
+                -1,
+                "Infraestrutura hospitalar reduzida pode correlacionar-se com menor capacidade de resposta sanitaria.",
+            ),
+            "alagamentos": (
+                "dengue_alagamentos",
+                "Municipios com maior frequencia de alagamentos apresentam maior taxa de dengue?",
+                1,
+                "Eventos de alagamento criam colecoes hidricas propicias ao Aedes aegypti.",
+            ),
+            "vulnerabilidade_social": (
+                "dengue_vulnerabilidade",
+                "Municipios com maior indice de vulnerabilidade social apresentam maior taxa de dengue?",
+                1,
+                "Vulnerabilidade urbana concentra precariedade habitacional e de drenagem.",
+            ),
             "renda": (
                 "dengue_renda",
                 "Municipios com menor renda media apresentam maior taxa de dengue?",
                 -1,
                 "Desigualdade socioeconomica pode refletir vulnerabilidade urbana e acesso desigual a infraestrutura.",
+            ),
+            "pib_per_capita": (
+                "dengue_pib_pc",
+                "Municipios com menor PIB per capita apresentam maior taxa de dengue?",
+                -1,
+                "Menor dinamismo economico pode limitar investimento em infraestrutura urbana.",
+            ),
+            "escolaridade": (
+                "dengue_escolaridade",
+                "Municipios com menor escolaridade media apresentam maior taxa de dengue?",
+                -1,
+                "Menor escolaridade pode associar-se a determinantes sociais da exposicao ambiental.",
+            ),
+            "gasto_saude_pc": (
+                "dengue_gasto_saude",
+                "Municipios com menor gasto em saude per capita apresentam maior taxa de dengue?",
+                -1,
+                "Menor investimento municipal em saude pode reduzir capacidade de controle vetorial.",
+            ),
+            "area_verde": (
+                "dengue_area_verde",
+                "Municipios com menor cobertura de area verde apresentam maior taxa de dengue?",
+                -1,
+                "Ilhas de calor urbanas com menos vegetacao podem favorecer microclima do vetor.",
+            ),
+            "acesso_internet": (
+                "dengue_internet",
+                "Municipios com menor acesso a internet apresentam maior taxa de dengue?",
+                -1,
+                "Proxy socioeconomica de conectividade e acesso a alertas de vigilancia.",
+            ),
+            "idade_mediana": (
+                "dengue_idade_mediana",
+                "Municipios com menor idade mediana apresentam maior taxa de dengue?",
+                -1,
+                "Estrutura etaria distinta pode alterar padroes de mobilidade e exposicao.",
             ),
         }
 

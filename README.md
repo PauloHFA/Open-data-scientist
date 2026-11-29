@@ -78,6 +78,22 @@ dados-agent run-queue --provider openai --model gpt-4.1-mini --adversarial-provi
 dados-agent status
 ```
 
+### 5. Rodada Piloto (20 hipoteses), Verificacao de Notebooks e Site Estatico
+
+```powershell
+# Rodar piloto completo de 20 hipoteses com verificacao de reproducao dos notebooks
+dados-agent pilot data/sample/dengue_pilot_panel.csv --count 20 --output-dir artifacts/pilot
+
+# Verificar reproducao de um notebook especifico
+dados-agent verify-notebook artifacts/pilot/dengue_saneamento.ipynb
+
+# Aprovar manualmente os relatorios revisados (exige aprovacao humana antes de publicar)
+dados-agent approve dengue_saneamento --reviewer "Seu Nome" --output-dir artifacts/pilot
+
+# Gerar site estatico (publica somente relatorios aprovados com SHA-256 integro + relatorio de negativos + metricas)
+dados-agent publish --output-dir artifacts/pilot --site-dir site
+```
+
 Os resultados ficam em `artifacts/` e incluem catalogo, pre-registro imutavel,
 resultado estatistico, auditoria de aprovacoes, relatorio Markdown, grafico PNG
 (com supressao de contagens `< 10`) e notebook reproduzivel.

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dados-abertos-agent"
-version = "0.3.0"
+version = "0.4.0"
 description = "Agente auditavel para investigacoes em dados publicos"
 readme = "README.md"
 requires-python = ">=3.11"
