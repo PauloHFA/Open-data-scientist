@@ -7,6 +7,7 @@ import pandas as pd
 import statsmodels.api as sm
 from statsmodels.stats.outliers_influence import variance_inflation_factor
 
+from dados_abertos_agent.domains import DomainSpec, resolve_domain
 from dados_abertos_agent.preregistration import sha256
 
 
@@ -39,15 +40,24 @@ def adversarial_review(
     expected_sha256: str | None = None,
     min_sample_size: int = 10,
     period_filter: tuple[str, int] | None = None,
+    domain: str | DomainSpec = "dengue",
 ) -> dict:
     """Executa verificacao adversaria independente sobre a hipotese primaria."""
-    from dados_abertos_agent.analysis import fit_count_model, fit_model, prepare_frame
+    from dados_abertos_agent.analysis import (
+        fit_count_model,
+        fit_model,
+        fit_uf_fixed_effects,
+        prepare_frame,
+    )
+
+    dom = resolve_domain(domain)
+    outcome_col = dom.outcome_col
 
     hash_verified: bool | None = None
     if isinstance(data_path, (str, Path)):
         if expected_sha256 is not None:
             hash_verified = sha256(data_path) == expected_sha256
-        independent_frame = prepare_frame(data_path)
+        independent_frame = prepare_frame(data_path, domain=dom)
     else:
         independent_frame = data_path.copy()
 
@@ -56,7 +66,7 @@ def adversarial_review(
         if p_col in independent_frame.columns:
             independent_frame = independent_frame[independent_frame[p_col] == p_val].copy()
 
-    reproduced_model = fit_model(independent_frame, exposure)
+    reproduced_model = fit_model(independent_frame, exposure, outcome=outcome_col)
     reproduced = bool(
         np.isclose(reproduced_model["coefficient"], primary["coefficient"], rtol=1e-7, atol=1e-9)
         and np.isclose(reproduced_model["p_value"], primary["p_value"], rtol=1e-7, atol=1e-9)
@@ -72,35 +82,44 @@ def adversarial_review(
         else primary_sign != 0
     )
 
-    hc3_model = fit_model(independent_frame, exposure, cov_type="HC3")
+    hc3_model = fit_model(independent_frame, exposure, outcome=outcome_col, cov_type="HC3")
     hc3_significant = bool(
         hc3_model["p_value"] < alpha and np.sign(hc3_model["coefficient"]) == primary_sign
     )
 
-    smoothed_model = fit_model(independent_frame, exposure, outcome="dengue_rate_eb")
-    smoothed_sign_stable = bool(
-        np.sign(smoothed_model["coefficient"]) == primary_sign and primary_sign != 0
-    )
+    eb_col = f"{outcome_col}_eb"
+    smoothed_model: dict | None = None
+    smoothed_sign_stable = True
+    if dom.numerator_col is not None and eb_col in independent_frame.columns:
+        smoothed_model = fit_model(independent_frame, exposure, outcome=eb_col)
+        smoothed_sign_stable = bool(
+            np.sign(smoothed_model["coefficient"]) == primary_sign and primary_sign != 0
+        )
 
     # Epidemiological count model sensitivity (Poisson GLM with offset=log(populacao))
     count_model: dict | None = None
     count_sign_stable = True
-    try:
-        count_model = fit_count_model(independent_frame, exposure)
-        count_sign_stable = bool(
-            np.sign(count_model["coefficient"]) == primary_sign and primary_sign != 0
-        )
-    except Exception:
-        count_model = None
-        count_sign_stable = True
+    if dom.numerator_col is not None and dom.denominator_col is not None:
+        try:
+            count_model = fit_count_model(independent_frame, exposure, domain=dom)
+            count_sign_stable = bool(
+                np.sign(count_model["coefficient"]) == primary_sign and primary_sign != 0
+            )
+        except Exception:
+            count_model = None
+            count_sign_stable = True
 
-    # UF-clustered standard errors when uf has >= 4 clusters
+    # UF-clustered standard errors and UF fixed effects when uf column is available
     clustered_uf: dict | None = None
     if "uf" in independent_frame.columns and independent_frame["uf"].dropna().nunique() >= 4:
         try:
-            clustered_uf = fit_model(independent_frame, exposure, cluster_col="uf")
+            clustered_uf = fit_model(
+                independent_frame, exposure, outcome=outcome_col, cluster_col="uf"
+            )
         except Exception:
             clustered_uf = None
+
+    uf_fe = fit_uf_fixed_effects(independent_frame, exposure, outcome=outcome_col)
 
     # Leave-one-out stability check across municipalities
     loo_coefs: list[float] = []
@@ -108,7 +127,7 @@ def adversarial_review(
         for idx in independent_frame.index:
             subset = independent_frame.drop(index=idx)
             try:
-                loo_fit = fit_model(subset, exposure)
+                loo_fit = fit_model(subset, exposure, outcome=outcome_col)
                 loo_coefs.append(loo_fit["coefficient"])
             except Exception:
                 continue
@@ -138,6 +157,8 @@ def adversarial_review(
         warnings.append(
             f"Significancia atenua com erros clusterizados por UF (p={clustered_uf['p_value']:.4g})"
         )
+    if uf_fe is not None and np.sign(uf_fe["coefficient"]) != primary_sign:
+        warnings.append("Sinal do efeito inverte ao incluir efeitos fixos de UF")
     if not sufficient_sample:
         warnings.append(f"Tamanho amostral reduzido (N={reproduced_model['n']} < {min_sample_size})")
 
@@ -160,8 +181,8 @@ def adversarial_review(
     confirmed = len(failures) == 0
     if confirmed:
         reason = (
-            "Achado confirmado na reexecucao independente, HC3, leave-one-out, "
-            "taxa suavizada e GLM Poisson"
+            "Achado confirmado na reexecucao independente, HC3, leave-one-out"
+            + (", taxa suavizada e GLM Poisson" if dom.numerator_col else " e checagens de sensibilidade")
         )
         if warnings:
             reason += f" (ressalvas: {'; '.join(warnings)})"
@@ -171,8 +192,8 @@ def adversarial_review(
     return {
         "method": (
             "Reexecucao independente com verificacao SHA-256, erros-padrao robustos HC3, "
-            "GLM Poisson com offset populacional, estabilidade leave-one-out, "
-            "suavizacao Empirical Bayes, Cook's D e diagnostico VIF"
+            "efeitos fixos de UF, estabilidade leave-one-out, Cook's D e diagnostico VIF"
+            + (" + Empirical Bayes e GLM Poisson" if dom.numerator_col else "")
         ),
         "confirmed": confirmed,
         "hash_verified": hash_verified,
@@ -183,6 +204,7 @@ def adversarial_review(
         "smoothed": smoothed_model,
         "count_model": count_model,
         "clustered_uf": clustered_uf,
+        "uf_fixed_effects": uf_fe,
         "loo": {
             "runs": len(loo_coefs),
             "sign_stable": loo_sign_stable,

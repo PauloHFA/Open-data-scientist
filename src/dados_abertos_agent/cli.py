@@ -91,6 +91,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Coluna de periodo para replicacao temporal automatica em paineis multi-ano",
     )
     investigate.add_argument(
+        "--domain",
+        default="dengue",
+        choices=["dengue", "csap_internacoes", "ideb_educacao", "trabalho_formal"],
+        help="Dominio analitico (define desfecho, escala e regra de supressao)",
+    )
+    investigate.add_argument(
         "--overwrite-prereg",
         action="store_true",
         help="Permite sobrescrever um pre-registro existente com outra especificacao",
@@ -195,6 +201,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Permite aprovar explicitamente uma hipotese com selo exploratorio",
     )
     approve.add_argument("--output-dir", default="artifacts", help="Diretorio de artefatos")
+
+    review = subparsers.add_parser(
+        "review",
+        help="Revisao humana guiada dos relatorios pendentes de aprovacao",
+    )
+    review.add_argument("--output-dir", default="artifacts", help="Diretorio de artefatos")
+    review.add_argument("--reviewer", default=None, help="Nome do revisor humano")
+    review.add_argument(
+        "--non-interactive",
+        action="store_true",
+        help="Apenas lista os relatorios pendentes sem abrir prompt interativo",
+    )
     return parser
 
 
@@ -247,6 +265,66 @@ def _handle_fetch(args: argparse.Namespace) -> int:
     out_file = out_dir / f"{connector.metadata.source_id}.parquet"
     frame.to_parquet(out_file, index=False)
     print(f"Dados completos salvos em {out_file} ({len(frame)} linhas)")
+    return 0
+
+
+def _handle_review(args: argparse.Namespace) -> int:
+    output_dir = args.output_dir
+    memory_path = Path(output_dir) / "hypothesis_memory.json"
+    if not memory_path.exists():
+        print(f"Nenhum relatorio encontrado em {memory_path}")
+        return 0
+    records = json.loads(memory_path.read_text(encoding="utf-8"))
+    rank = {"replicado": 0, "robusto": 1, "exploratorio": 2}
+    pending = sorted(
+        [r for r in records if not r.get("approved")],
+        key=lambda r: (rank.get(r.get("evidence", "exploratorio"), 3), r.get("p_value_adjusted", 1.0)),
+    )
+    if not pending:
+        print("Nenhum relatorio pendente de aprovacao humana.")
+        return 0
+
+    print(f"Relatorios pendentes de revisao humana: {len(pending)}")
+    if args.non_interactive:
+        for item in pending:
+            print(
+                f"- {item['hypothesis_id']} | selo={item['evidence']} | "
+                f"confirmado={item['confirmed']} | p-BH={item['p_value_adjusted']:.4g} | "
+                f"{item['question']}"
+            )
+        return 0
+
+    reviewer = (args.reviewer or "").strip() or input("Nome do revisor humano: ").strip()
+    if not reviewer:
+        print("Revisao cancelada: nome do revisor obrigatorio.", file=sys.stderr)
+        return 2
+
+    approved_now = 0
+    for item in pending:
+        hid = item["hypothesis_id"]
+        is_strong = item.get("evidence") in {"robusto", "replicado"} and bool(item.get("confirmed"))
+        print(
+            f"\n[{hid}] {item['question']}\n"
+            f"  Selo: {item['evidence']} | Adversario confirmado: {item['confirmed']} | "
+            f"p-BH: {item['p_value_adjusted']:.4g}"
+        )
+        choice = input("  Acao ([a]provar / [p]ular / [s]air): ").strip().lower()
+        if choice == "s":
+            break
+        if choice != "a":
+            continue
+        notes = input("  Parecer/observacoes (opcional): ").strip()
+        approve_hypothesis(
+            output_dir,
+            hid,
+            reviewer,
+            notes=notes,
+            allow_exploratory=not is_strong,
+        )
+        approved_now += 1
+        print(f"  -> '{hid}' aprovado por {reviewer}.")
+
+    print(f"\nRevisao encerrada. Aprovados nesta sessao: {approved_now}")
     return 0
 
 
@@ -418,9 +496,9 @@ def main(argv: list[str] | None = None) -> int:
             seed=args.seed,
             replication_data_path=args.replication_data,
             period_col=args.period_col,
+            domain=args.domain,
         )
         memory_entry = record_result(output_dir, result, preregistration)
-        # Keep result and result JSON synced with family BH update
         result["p_value_adjusted"] = memory_entry["p_value_adjusted"]
         result["multiple_testing_family_size"] = memory_entry["multiple_testing_family_size"]
         result["evidence"] = memory_entry["evidence"]
@@ -473,6 +551,9 @@ def main(argv: list[str] | None = None) -> int:
             f"em {record['approved_at']} (report_sha256={record['report_sha256'][:12]}...)"
         )
         return 0
+
+    if args.command == "review":
+        return _handle_review(args)
 
     return 2
 

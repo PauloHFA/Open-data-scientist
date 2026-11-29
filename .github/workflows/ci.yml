@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install package and test dependencies
+        run: python -m pip install -e ".[test]"
+      - name: Run full test suite
+        run: python -m pytest -v
+
+  docker-sandbox:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build sandbox Docker image
+        run: docker build -t dados-abertos-agent .
+      - name: Run hardened read-only no-network container
+        run: |
+          mkdir -p artifacts_ci
+          chmod 777 artifacts_ci
+          docker run --rm \
+            --network none \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+            --memory 1g \
+            --cpus 1 \
+            --pids-limit 128 \
+            -v "${{ github.workspace }}/artifacts_ci:/output:rw" \
+            dados-abertos-agent
+          test -f artifacts_ci/dengue_saneamento.md
+          test -f artifacts_ci/dengue_saneamento.ipynb
+          test -f artifacts_ci/hypothesis_memory.json

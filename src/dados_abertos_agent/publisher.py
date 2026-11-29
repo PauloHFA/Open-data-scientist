@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import html
 import json
+import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,6 +16,59 @@ from dados_abertos_agent.memory import negative_report
 from dados_abertos_agent.preregistration import sha256
 
 _JINJA_ENV = Environment(autoescape=True)
+
+
+def _format_inline_md(text: str) -> str:
+    escaped = html.escape(text)
+    escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
+    escaped = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", escaped)
+    return escaped
+
+
+def markdown_to_html(md_text: str) -> str:
+    """Converte Markdown dos relatorios em HTML semantico seguro (escape XSS previo)."""
+    lines = md_text.splitlines()
+    out: list[str] = []
+    in_list = False
+
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            if in_list:
+                out.append("</ul>")
+                in_list = False
+            continue
+
+        if line.startswith("### "):
+            if in_list:
+                out.append("</ul>")
+                in_list = False
+            out.append(f"<h3>{_format_inline_md(line[4:])}</h3>")
+        elif line.startswith("## "):
+            if in_list:
+                out.append("</ul>")
+                in_list = False
+            out.append(f"<h2>{_format_inline_md(line[3:])}</h2>")
+        elif line.startswith("# "):
+            if in_list:
+                out.append("</ul>")
+                in_list = False
+            out.append(f"<h1>{_format_inline_md(line[2:])}</h1>")
+        elif line.startswith("- "):
+            if not in_list:
+                out.append("<ul>")
+                in_list = True
+            out.append(f"<li>{_format_inline_md(line[2:])}</li>")
+        else:
+            if in_list:
+                out.append("</ul>")
+                in_list = False
+            out.append(f"<p>{_format_inline_md(line)}</p>")
+
+    if in_list:
+        out.append("</ul>")
+    return "\n".join(out)
+
 
 _BASE_CSS = """
 :root {
@@ -34,7 +89,7 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   background: var(--bg);
   color: var(--text);
-  line-height: 1.6;
+  line-height: 1.65;
 }
 header {
   border-bottom: 1px solid var(--border);
@@ -48,6 +103,7 @@ nav a { color: var(--accent); text-decoration: none; font-weight: 600; }
 nav a:hover { text-decoration: underline; }
 main { max-width: 1080px; margin: 2rem auto; padding: 0 1.5rem 3rem; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1rem; margin-bottom: 2rem; }
+.charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem; margin: 1.2rem 0; }
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -75,13 +131,23 @@ main { max-width: 1080px; margin: 2rem auto; padding: 0 1.5rem 3rem; }
   margin: 1.5rem 0;
   color: var(--text);
 }
+article.report-body {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 1.5rem 1.8rem;
+}
+article.report-body h1 { font-size: 1.4rem; margin-top: 0; }
+article.report-body h2 { font-size: 1.15rem; margin-top: 1.6rem; border-bottom: 1px solid var(--border); padding-bottom: 0.3rem; color: var(--accent); }
+article.report-body ul { padding-left: 1.3rem; }
+article.report-body li { margin-bottom: 0.35rem; }
 table { width: 100%; border-collapse: collapse; margin-top: 1rem; background: var(--surface); border-radius: 8px; overflow: hidden; }
 th, td { text-align: left; padding: 0.75rem 0.9rem; border-bottom: 1px solid var(--border); font-size: 0.92rem; }
 th { background: var(--surface-alt); color: var(--muted); font-weight: 600; }
 code, pre { background: var(--surface-alt); border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 code { padding: 0.12rem 0.38rem; font-size: 0.88em; }
 pre { padding: 1rem; overflow-x: auto; border: 1px solid var(--border); white-space: pre-wrap; }
-img.chart { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); margin: 1rem 0; background: #fff; }
+img.chart { width: 100%; border-radius: 8px; border: 1px solid var(--border); background: #fff; }
 a { color: var(--accent); }
 footer { border-top: 1px solid var(--border); color: var(--muted); text-align: center; padding: 1.5rem; font-size: 0.85rem; }
 """
@@ -215,13 +281,27 @@ _REPORT_TEMPLATE = _JINJA_ENV.from_string(
       {% if item.notes %}<br><strong>Parecer humano:</strong> {{ item.notes }}{% endif %}
     </div>
 
-    {% if item.has_chart %}
-    <h2>Visualizacao (com supressao &lt; 10 casos)</h2>
-    <img class="chart" src="../assets/{{ item.hypothesis_id }}.png" alt="Grafico da hipotese {{ item.hypothesis_id }}">
+    {% if item.has_chart or item.has_forest %}
+    <h2>Visualizacoes e Diagnosticos</h2>
+    <div class="charts-grid">
+      {% if item.has_chart %}
+      <div class="card">
+        <div class="kpi-label">Associacao Ecologica</div>
+        <img class="chart" src="../assets/{{ item.hypothesis_id }}.png" alt="Grafico da hipotese {{ item.hypothesis_id }}">
+      </div>
+      {% endif %}
+      {% if item.has_forest %}
+      <div class="card">
+        <div class="kpi-label">Forest Plot de Robustez</div>
+        <img class="chart" src="../assets/{{ item.hypothesis_id }}_forest.png" alt="Forest plot da hipotese {{ item.hypothesis_id }}">
+      </div>
+      {% endif %}
+    </div>
     {% endif %}
 
-    <h2>Relatorio Completo</h2>
-    <pre>{{ item.markdown_text }}</pre>
+    <article class="report-body">
+      {{ item.report_html | safe }}
+    </article>
   </main>
   <footer>
     Open Data Scientist · Publicacao mediante aprovacao humana auditada
@@ -314,7 +394,6 @@ def publish_site(
         json.loads(approvals_path.read_text(encoding="utf-8")) if approvals_path.exists() else []
     )
 
-    # Latest human approval record per hypothesis_id
     latest_approvals: dict[str, dict[str, Any]] = {}
     for app in approvals_list:
         hid = app.get("hypothesis_id")
@@ -336,6 +415,7 @@ def publish_site(
         md_src = artifacts / f"{hid}.md"
         nb_src = artifacts / f"{hid}.ipynb"
         png_src = artifacts / f"{hid}.png"
+        forest_src = artifacts / f"{hid}_forest.png"
 
         if not md_src.exists() or not nb_src.exists():
             entry["published"] = False
@@ -362,7 +442,11 @@ def publish_site(
         has_chart = png_src.exists()
         if has_chart:
             shutil.copy2(png_src, assets_dir / f"{hid}.png")
+        has_forest = forest_src.exists()
+        if has_forest:
+            shutil.copy2(forest_src, assets_dir / f"{hid}_forest.png")
 
+        md_text = md_src.read_text(encoding="utf-8")
         item_ctx = {
             "hypothesis_id": hid,
             "question": entry["question"],
@@ -374,7 +458,8 @@ def publish_site(
             "report_sha256": current_md_sha,
             "notebook_sha256": current_nb_sha,
             "has_chart": has_chart,
-            "markdown_text": md_src.read_text(encoding="utf-8"),
+            "has_forest": has_forest,
+            "report_html": markdown_to_html(md_text),
         }
         (reports_dir / f"{hid}.html").write_text(
             _REPORT_TEMPLATE.render(item=item_ctx, css=_BASE_CSS),
@@ -403,7 +488,6 @@ def publish_site(
             encoding="utf-8",
         )
 
-    # Collect transparency metrics (Section 8 of plan)
     pilot_path = artifacts / "pilot-summary.json"
     pilot_data = json.loads(pilot_path.read_text(encoding="utf-8")) if pilot_path.exists() else {}
     queue_stats = InvestigationQueue(artifacts).stats() if (artifacts / "investigation_queue.db").exists() else {}

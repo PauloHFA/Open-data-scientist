@@ -16,6 +16,50 @@ from dados_abertos_agent.memory import negative_report, record_result
 from dados_abertos_agent.reporting import generate_reports
 
 
+def _reconcile_codegen_output(codegen_summary: dict[str, Any], primary: dict[str, Any]) -> dict[str, Any]:
+    """Compara o resultado numerico do script gerado pelo LLM contra o nucleo deterministico."""
+    if not codegen_summary.get("succeeded") or not isinstance(codegen_summary.get("output"), dict):
+        return {
+            "matched": False,
+            "coef_diff": None,
+            "sign_match": False,
+            "reason": "Script gerado pelo LLM nao produziu saida JSON valida no sandbox",
+        }
+
+    out = codegen_summary["output"]
+    agent_coef = out.get("coefficient")
+    if not isinstance(agent_coef, (int, float)):
+        return {
+            "matched": False,
+            "coef_diff": None,
+            "sign_match": False,
+            "reason": "Saida do script gerado nao contem campo numerico 'coefficient'",
+        }
+
+    det_coef = float(primary["coefficient"])
+    agent_val = float(agent_coef)
+    diff = abs(agent_val - det_coef)
+    denom = max(abs(det_coef), 1e-6)
+    rel_diff = diff / denom
+    sign_match = (agent_val == 0 and det_coef == 0) or (agent_val * det_coef > 0)
+
+    matched = bool(sign_match and rel_diff <= 0.25)
+    reason = (
+        f"Sinal compativel (diff_rel={rel_diff:.1%})"
+        if matched
+        else f"Divergencia entre codigo gerado ({agent_val:.4f}) e reexecucao ({det_coef:.4f}, diff_rel={rel_diff:.1%})"
+    )
+    return {
+        "matched": matched,
+        "agent_coefficient": agent_val,
+        "deterministic_coefficient": det_coef,
+        "coef_diff": round(diff, 6),
+        "rel_diff": round(rel_diff, 4),
+        "sign_match": sign_match,
+        "reason": reason,
+    }
+
+
 class AutonomousResearcher:
     """Orquestra o ciclo autonomo completo com fila retomavel, orcamento, sandbox e revisor adversario."""
 
@@ -131,6 +175,12 @@ class AutonomousResearcher:
                 )
                 if codegen_summary is not None:
                     result["codegen"] = codegen_summary
+                    reconcil = _reconcile_codegen_output(codegen_summary, result["primary"])
+                    result["adversarial"]["codegen_reconciliation"] = reconcil
+                    if not reconcil["matched"]:
+                        result["adversarial"].setdefault("warnings", []).append(
+                            f"Conciliacao codegen: {reconcil['reason']}"
+                        )
 
                 self.queue.update_stage(hid, status="running", stage="adversarial_review")
                 llm_review = run_llm_adversarial_review(

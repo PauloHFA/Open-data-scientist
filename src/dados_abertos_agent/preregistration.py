@@ -86,6 +86,8 @@ def create_custom_preregistration(
         "alpha": alpha,
         "expected_direction": int(expected_dir),
     }
+    if hypothesis_spec.get("domain") and str(hypothesis_spec["domain"]).strip().lower() != "dengue":
+        spec["domain"] = str(hypothesis_spec["domain"]).strip().lower()
     if hypothesis_spec.get("rationale"):
         spec["rationale"] = str(hypothesis_spec["rationale"]).strip()
     if hypothesis_spec.get("proposed_by"):
